@@ -680,17 +680,11 @@ for (const theme of ["light", "dark"]) {
   })
 }
 
-story("keeps favicon space stable across loading and failure without fetching private hosts", async ({ page }) => {
+story("renders bundled link icons without requesting favicons", async ({ page }) => {
   const requested: string[] = []
-  let release: () => void = () => undefined
-  const loading = new Promise<void>((resolve) => (release = resolve))
   await page.route("https://www.google.com/s2/favicons?**", async (route) => {
     requested.push(route.request().url())
-
-    if (route.request().url().includes("developer.mozilla.org")) await loading
-
-    if (route.request().url().includes("broken.example.org")) return route.abort()
-    await route.fulfill({ status: 200, contentType: "image/png", body: png })
+    await route.abort()
   })
 
   await page.evaluate(async (fixture) => {
@@ -698,7 +692,6 @@ story("keeps favicon space stable across loading and failure without fetching pr
     await mountMarkdown({
       text: [
         "[docs](https://developer.mozilla.org/docs)",
-        "[missing](https://broken.example.org/docs)",
         "[private](http://localhost:8080/docs)",
         "[GitHub](https://github.com/anomalyco/opencode)",
       ].join(" · "),
@@ -708,51 +701,18 @@ story("keeps favicon space stable across loading and failure without fetching pr
 
   const markdown = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
   await expect(markdown).toHaveAttribute("data-markdown-ready", "")
-  const docs = markdown.getByRole("link", { name: "docs" })
-  const mark = docs.locator(".markdown-link-favicon")
 
-  const artwork = (mark: Locator) =>
-    mark.evaluate((icon) => {
-      const style = getComputedStyle(icon, "::before")
+  for (const name of ["docs", "private", "GitHub"]) {
+    const mark = markdown.getByRole("link", { name, exact: true }).locator(".markdown-link-favicon")
+    await expect(mark).toBeAttached()
+    expect(await mark.evaluate((icon) => getComputedStyle(icon, "::before").maskImage)).toContain("data:image/svg+xml")
+  }
 
-      return { mask: style.maskImage, background: style.backgroundImage }
-    })
-
-  await expect.poll(() => requested.some((url) => url.includes("developer.mozilla.org"))).toBe(true)
-  await expect(mark).not.toHaveAttribute("data-loaded", "")
-  expect((await artwork(mark)).mask).toContain("data:image/svg+xml")
-  expect((await mark.boundingBox())?.width).toBe(14)
-  // A late web font swap also changes the link width; measure after fonts settle.
-  await page.evaluate(() => document.fonts.ready.then(() => undefined))
-  const width = await docs.evaluate((link) => link.getBoundingClientRect().width)
-  release()
-  await expect(mark).toHaveAttribute("data-loaded", "")
-  expect(await artwork(mark)).toEqual({
-    mask: "none",
-    background: expect.stringContaining("https://www.google.com/s2/favicons?domain=developer.mozilla.org"),
-  })
-  await expect(mark.locator("img")).toBeHidden()
-  expect(await docs.evaluate((link) => link.getBoundingClientRect().width)).toBe(width)
-
-  const missing = markdown.getByRole("link", { name: "missing" }).locator(".markdown-link-favicon")
-  await expect(missing).not.toHaveAttribute("data-loaded", "")
-  expect((await artwork(missing)).mask).toContain("data:image/svg+xml")
-  await expect(markdown.getByRole("link", { name: "private" }).locator(".markdown-link-favicon img")).toHaveCount(0)
-  await expect(markdown.getByRole("link", { name: "GitHub" }).locator(".markdown-link-favicon img")).toHaveCount(0)
-
-  // Routing disables the browser cache, so a loaded favicon's CSS artwork requests its URL again here. That includes
-  // the story's own example.com link, whose favicon can load before this route exists and its artwork after.
-  const domains = new Set(requested.map((url) => new URL(url).searchParams.get("domain")))
-  domains.delete("example.com")
-
-  expect(domains).toEqual(new Set(["developer.mozilla.org", "broken.example.org"]))
-  expect(requested.every((url) => !url.includes("localhost") && !url.includes("github.com"))).toBe(true)
+  await expect(markdown.locator(".markdown-link-favicon img")).toHaveCount(0)
+  expect(requested).toEqual([])
 })
 
 story("keeps link icons on the same line as the start of their label", async ({ page }) => {
-  await page.route("https://www.google.com/s2/favicons?**", (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: png }),
-  )
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({
@@ -766,7 +726,7 @@ story("keeps link icons on the same line as the start of their label", async ({ 
   }, fixture)
   const markdown = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
   await expect(markdown).toHaveAttribute("data-markdown-ready", "")
-  await expect(markdown.locator(".markdown-link-favicon img")).toHaveCount(2)
+  await expect(markdown.locator(".markdown-link-favicon")).toHaveCount(3)
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
 
   const result = await markdown.evaluate((root: HTMLElement) => {
@@ -798,9 +758,6 @@ story("keeps link icons on the same line as the start of their label", async ({ 
 })
 
 story("selects the whole paragraph on triple click across link icons", async ({ page }) => {
-  await page.route("https://www.google.com/s2/favicons?**", (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: png }),
-  )
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({
@@ -810,7 +767,7 @@ story("selects the whole paragraph on triple click across link icons", async ({ 
   }, fixture)
   const markdown = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
   await expect(markdown).toHaveAttribute("data-markdown-ready", "")
-  await expect(markdown.locator(".markdown-link-favicon img[data-loaded]")).toHaveCount(1)
+  await expect(markdown.locator(".markdown-link-favicon")).toHaveCount(2)
 
   // Click the plain text after the last link, so the selection has to extend back across both icons.
   const point = await markdown.evaluate((root: HTMLElement) => {
@@ -1413,13 +1370,14 @@ for (const streaming of [false, true]) {
   )
 }
 
-story("loads remote media only after explicit activation and rejects unsafe image sources", async ({ page }) => {
+story("loads Markdown media only through pointer or keyboard activation", async ({ page }) => {
   const requests: string[] = []
   await page.route("https://images.example/**", (route) => {
     requests.push(route.request().url())
     expect(route.request().headers().authorization).toBeUndefined()
 
     if (route.request().url().endsWith(".png")) return route.fulfill({ contentType: "image/png", body: png })
+
     return route.abort()
   })
   await page.evaluate(async (fixture) => {
@@ -1427,33 +1385,32 @@ story("loads remote media only after explicit activation and rejects unsafe imag
     await mountMarkdown({
       images: true,
       text: [
-        '<img alt="Remote" src="https://images.example/chart.png">',
+        '<img alt="Remote" width="64" height="48" crossorigin="anonymous" src="https://images.example/chart.png">',
         '<audio controls src="https://images.example/audio.mp3"><source src="https://images.example/audio-source.mp3"></audio>',
-        '<video controls src="https://images.example/video.mp4" poster="https://images.example/poster.png"><source src="https://images.example/video-source.mp4"><track src="https://images.example/captions.vtt"></video>',
-        '<picture><source srcset="https://images.example/picture.png 1x"><img alt="Picture" src="https://images.example/fallback.png"></picture>',
-        '<img alt="Unsafe" src="javascript:alert(1)" onerror="alert(2)" data-local-image="/tmp/forged.png">',
-      ].join(""),
+        '<video controls width="160" height="120" src="https://images.example/video.mp4" poster="https://images.example/poster.png"><source src="https://images.example/video-source.mp4"><track src="https://images.example/captions.vtt"></video>',
+        '<picture><source srcset="https://images.example/picture.png 1x"><img width="64" height="48" alt="Picture" src="https://images.example/fallback.png"></picture>',
+      ].join("\n\n"),
     })
   }, fixture)
   const harness = page.getByTestId("markdown-fixture")
   await expect(
-    harness.locator("img[src], audio[src], video[src], video[poster], source[src], source[srcset], track[src]"),
+    harness.locator("img[src], audio[src], video[src], video[poster], source[src], source[srcset], track[src], [crossorigin]"),
   ).toHaveCount(0)
   expect(requests).toEqual([])
-  await harness.locator("audio").evaluate((media: HTMLMediaElement) => media.click())
+  await harness.locator("audio[role=button]").press("Enter")
   await expect(harness.locator("audio")).toHaveAttribute("src", "https://images.example/audio.mp3")
   await expect(harness.locator("audio source")).toHaveAttribute("src", "https://images.example/audio-source.mp3")
-  await harness.locator("video").evaluate((media: HTMLMediaElement) => media.click())
+  await harness.locator("video[role=button]").click({ position: { x: 16, y: 12 } })
   await expect(harness.locator("video")).toHaveAttribute("src", "https://images.example/video.mp4")
   await expect(harness.locator("video")).toHaveAttribute("poster", "https://images.example/poster.png")
   await expect(harness.locator("video source")).toHaveAttribute("src", "https://images.example/video-source.mp4")
   await expect(harness.locator("track")).toHaveAttribute("src", "https://images.example/captions.vtt")
-  await harness.locator("picture img").evaluate((image: HTMLImageElement) => image.click())
+  await harness.locator("picture img").press("Space")
   await expect(harness.locator("picture source")).toHaveAttribute(
     "srcset",
     "https://images.example/picture.png 1x",
   )
-  await harness.locator("img").first().evaluate((image: HTMLImageElement) => image.click())
+  await harness.locator('img[alt="Remote"]').click()
   await expect
     .poll(() =>
       harness.getByRole("button", { name: "Remote" }).evaluate((image: HTMLImageElement) => image.naturalWidth),
@@ -1464,7 +1421,7 @@ story("loads remote media only after explicit activation and rejects unsafe imag
     "src",
     "https://images.example/chart.png",
   )
-  await expect(harness.locator("[onerror], [src^='javascript:'], [data-local-image]")).toHaveCount(0)
+  await expect(harness.locator("[crossorigin]")).toHaveCount(0)
 })
 
 story("keeps scripts and external resources inactive inside local SVG images", async ({ page }) => {

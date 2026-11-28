@@ -1,4 +1,4 @@
-import type { BrowserWindow, Session } from "electron"
+import type { BrowserWindow, OnBeforeSendHeadersListenerDetails, Session } from "electron"
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import { addRendererHeaders, hasHeader, upsertHeader } from "./headers"
 import { isRendererUrl } from "./scheme"
@@ -102,16 +102,20 @@ export function wireRendererHeaders(win: BrowserWindow) {
   // preflight. Electron applies these listeners in Chromium's extraHeaders mode, after the CORS
   // decision, so adding Authorization here does not reintroduce one.
   //
-  // Only application API transports from the renderer's own top-level frame are credentialed. Other content in
-  // this session (web views, embedded pages and document subresources) can reach the same loopback origin and must
-  // not inherit its access. Requests with no frame, such as from a service worker, are not credentialed either;
-  // the renderer registers none.
+  // Only application API transports and the file viewer's explicit CORS media reads from the renderer's
+  // top-level frame are credentialed. Markdown's allowlist does not let authors opt into CORS.
   session.webRequest.onBeforeSendHeaders(
     { urls: ["http://127.0.0.1/*", "http://localhost/*"] },
     (details, callback) => {
       const frame = details.frame
       const api = details.resourceType === "xhr" || details.resourceType === "webSocket"
-      const renderer = api && !!frame && frame.parent === null && isRendererUrl(frame.url)
+
+      const preview =
+        details.webContentsId !== undefined &&
+        allowedBySession.get(session)?.has(details.webContentsId) &&
+        isFilePreview(details)
+
+      const renderer = !!frame && frame.parent === null && isRendererUrl(frame.url) && (api || preview)
       const authorization = renderer && SidecarCredentials.authorization(SidecarCredentials.get(), details.url)
 
       if (authorization && !hasHeader(details.requestHeaders, "Authorization")) {
@@ -126,4 +130,16 @@ export function wireRendererHeaders(win: BrowserWindow) {
     addRendererHeaders(responseHeaders, { document: isRendererUrl(details.url, true) })
     callback({ responseHeaders })
   })
+}
+
+function isFilePreview(details: OnBeforeSendHeadersListenerDetails) {
+  if (details.method !== "GET" || (details.resourceType !== "image" && details.resourceType !== "media")) return false
+
+  const url = new URL(details.url)
+
+  if (!url.pathname.startsWith("/api/fs/read/")) return false
+
+  const headers = new Headers(Object.entries(details.requestHeaders))
+
+  return headers.get("Sec-Fetch-Mode") === "cors" && isRendererUrl(details.initiatorOrigin)
 }

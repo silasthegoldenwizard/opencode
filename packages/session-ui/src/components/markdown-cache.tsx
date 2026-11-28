@@ -84,6 +84,7 @@ if (typeof window !== "undefined" && purifier.isSupported) {
     SANITIZE_NAMED_PROPS: true,
     FORBID_TAGS: ["style", "dialog"],
     FORBID_ATTR: [
+      "crossorigin",
       "popover",
       "popovertarget",
       "popovertargetaction",
@@ -347,23 +348,24 @@ function inertMarkdownMedia(root: DocumentFragment) {
   root.querySelectorAll("img, video, audio, source, track").forEach(inertMarkdownMediaElement)
 }
 
+const mediaAttributes = new Map([
+  ["img", ["src"]],
+  ["video", ["src", "poster"]],
+  ["audio", ["src"]],
+  ["source", ["src", "srcset"]],
+  ["track", ["src"]],
+])
+
 function inertMarkdownMediaElement(element: Element) {
-  const attributes = {
-    img: ["src"],
-    video: ["src", "poster"],
-    audio: ["src"],
-    source: ["src", "srcset"],
-    track: ["src"],
-  } as const
-  const names = attributes[element.localName as keyof typeof attributes]
+  const names = mediaAttributes.get(element.localName)
 
   if (!names) return
 
   names.forEach((name) => {
     const value = element.getAttribute(name)
 
-    if (value === null) return
-    if (name !== "srcset" && /^(?:blob|data):/i.test(value.trim())) return
+    if (value === null || (name !== "srcset" && /^(?:blob|data):/i.test(value.trim()))) return
+
     element.removeAttribute(name)
     element.setAttribute(`data-markdown-media-${name}`, value)
   })

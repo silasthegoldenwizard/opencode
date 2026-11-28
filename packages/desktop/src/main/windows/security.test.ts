@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import type { BrowserWindow, Session, WebContents } from "electron"
+import type { BrowserWindow, Session, WebContents, WebRequestFilter } from "electron"
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import { allowRendererPermissions, receivesPluginPort, wireRendererHeaders } from "./security"
 
@@ -94,29 +94,35 @@ function createWindow(id: number, session: Session) {
 }
 
 function createHeaderSession() {
+  const permissions = createSession()
   let before: HeaderHandler | undefined
+
   const webRequest = {
-    onBeforeSendHeaders(_filter: unknown, handler: HeaderHandler | null) {
+    onBeforeSendHeaders(_filter: WebRequestFilter, handler: HeaderHandler | null) {
       before = handler ?? undefined
     },
     onHeadersReceived() {},
   }
-  // SAFETY: wireRendererHeaders touches only the session's two webRequest registration methods.
-  const session = { webRequest } as unknown as Session
-  // SAFETY: wireRendererHeaders reads only `webContents.session` from the window.
-  const win = { webContents: { session } } as unknown as BrowserWindow
 
-  wireRendererHeaders(win)
+  const session = Object.assign(permissions.session, { webRequest })
+  const window = createWindow(1, session)
 
-  return (resourceType: HeaderDetails["resourceType"]) =>
+  allowRendererPermissions(window.win)
+  wireRendererHeaders(window.win)
+
+  return (input: Pick<HeaderDetails, "resourceType"> & Partial<HeaderDetails>) =>
     new Promise<HeaderDetails["requestHeaders"]>((resolve) => {
       if (!before) throw new Error("Missing before-send-headers handler")
+
+      // SAFETY: the handler only reads the request properties below and the frame's URL and parent.
       before(
         {
           url: "http://127.0.0.1:4096/session",
-          resourceType,
+          method: "GET",
+          webContentsId: 1,
           frame: { parent: null, url },
-          requestHeaders: {},
+          ...input,
+          requestHeaders: { ...input.requestHeaders },
         } as HeaderDetails,
         (response) => resolve(response.requestHeaders ?? {}),
       )
@@ -185,8 +191,30 @@ test("credentials application API transports without credentialing document medi
     ["image", undefined],
     ["media", undefined],
   ] as const) {
-    const headers = await request(resourceType)
+    const headers = await request({ resourceType })
     expect(headers.Authorization).toBe(authorization)
+  }
+
+  const image = {
+    resourceType: "image" as const,
+    url: "http://127.0.0.1:4096/api/fs/read/preview.png",
+    requestHeaders: { "Sec-Fetch-Mode": "cors" },
+    initiatorOrigin: origin,
+  }
+
+  for (const [input, authorization] of [
+    [image, expected],
+    [{ ...image, resourceType: "media", url: "http://127.0.0.1:4096/api/fs/read/clip.webm" }, expected],
+    [{ ...image, resourceType: "media", url: "http://127.0.0.1:4096/api/fs/read/clip.wav" }, expected],
+    [{ ...image, requestHeaders: { "Sec-Fetch-Mode": "no-cors" } }, undefined],
+    [{ ...image, initiatorOrigin: "null" }, undefined],
+    [{ ...image, url: "http://127.0.0.1:4096/api/info" }, undefined],
+    [{ ...image, method: "POST" }, undefined],
+    [{ ...image, url: "http://127.0.0.1:4097/api/fs/read/preview.png" }, undefined],
+    [{ ...image, webContentsId: 2 }, undefined],
+    [{ ...image, frame: undefined }, undefined],
+  ] satisfies [Parameters<typeof request>[0], string | undefined][]) {
+    expect((await request(input)).Authorization).toBe(authorization)
   }
 
   SidecarCredentials.set({ url: "http://127.0.0.1:4096", password: null })
