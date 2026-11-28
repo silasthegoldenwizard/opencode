@@ -629,11 +629,7 @@ function wrapTables(root: HTMLDivElement) {
   })
 }
 
-const publicFaviconHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
-
-const privateFaviconSuffix = /\.(?:alt|example|internal|invalid|local|localhost|onion|test|ts\.net)$/
-
-function markExternalLinkFavicons(root: HTMLDivElement) {
+function markExternalLinkIcons(root: HTMLDivElement) {
   root.querySelectorAll<HTMLAnchorElement>("a.external-link[href]").forEach((link) => {
     if (!link.textContent?.trim() || link.querySelector("img")) return
 
@@ -645,48 +641,173 @@ function markExternalLinkFavicons(root: HTMLDivElement) {
     const favicon = document.createElement("span")
     favicon.className = "markdown-link-favicon"
     favicon.setAttribute("aria-hidden", "true")
-    const host = url.hostname.toLowerCase()
 
-    if (host === "github.com") favicon.dataset.github = ""
-    else if (
-      publicFaviconHost.test(host) &&
-      !privateFaviconSuffix.test(host) &&
-      host !== "home.arpa" &&
-      !host.endsWith(".home.arpa")
-    ) {
-      const image = document.createElement("img")
-      image.src = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(url.host)}&sz=32`
-      favicon.style.setProperty("--markdown-link-favicon", `url("${image.src}")`)
-      image.alt = ""
-      image.setAttribute("data-markdown-favicon", "")
-      image.width = 14
-      image.height = 14
-      image.decoding = "async"
-      favicon.appendChild(image)
-    }
+    if (url.hostname === "github.com") favicon.dataset.github = ""
 
     link.insertBefore(favicon, link.firstChild)
   })
 }
 
-// The globe stands in only until the favicon loads, then the favicon replaces it so a transparent one hides it.
-function showFavicon(image: HTMLImageElement) {
-  image.dataset.loaded = ""
-  image.parentElement?.setAttribute("data-loaded", "")
-}
+const inertMediaSelector = "[data-markdown-media-src], [data-markdown-media-srcset], [data-markdown-media-poster]"
 
-function setupExternalLinkFavicons(root: HTMLDivElement) {
-  const loaded = (event: Event) => {
-    const image = event.target
+type RemoteMediaElement = HTMLImageElement | HTMLMediaElement
 
-    if (!(image instanceof HTMLImageElement) || !image.hasAttribute("data-markdown-favicon")) return
+function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel: string) {
+  const fallbackControls = new Map<RemoteMediaElement, HTMLButtonElement>()
 
-    if (image.naturalWidth > 0) showFavicon(image)
+  const mediaScope = (media: RemoteMediaElement) =>
+    media instanceof HTMLImageElement && media.parentElement instanceof HTMLPictureElement
+      ? media.parentElement
+      : media
+
+  const pending = (scope: Element) => scope.matches(inertMediaSelector) || !!scope.querySelector(inertMediaSelector)
+
+  // An image with no visible fallback or audio without controls has no reliable hit area while unloaded.
+  const needsButton = (media: RemoteMediaElement) =>
+    (media instanceof HTMLImageElement &&
+      (!media.alt.trim() || media.getAttribute("width") === "0" || media.getAttribute("height") === "0")) ||
+    (media instanceof HTMLAudioElement && !media.controls)
+
+  const load = (media: RemoteMediaElement, scope: Element) => {
+    const elements = [
+      ...scope.querySelectorAll<HTMLElement>(inertMediaSelector),
+      ...(scope.matches(inertMediaSelector) ? [scope] : []),
+    ]
+
+    elements.forEach((element) => {
+      for (const name of ["src", "srcset", "poster"] as const) {
+        const attribute = `data-markdown-media-${name}`
+        const value = element.getAttribute(attribute)
+
+        if (value === null) continue
+
+        element.setAttribute(name, value)
+        element.removeAttribute(attribute)
+      }
+    })
+    media.classList.remove("markdown-remote-media")
+
+    if (media instanceof HTMLImageElement) {
+      media.setAttribute("aria-label", media.alt || previewLabel)
+
+      return
+    }
+
+    media.removeAttribute("role")
+    media.removeAttribute("tabindex")
+    media.removeAttribute("aria-label")
+    media.load()
   }
 
-  root.addEventListener("load", loaded, true)
+  const activate = (event: MouseEvent | KeyboardEvent) => {
+    if (!(event.target instanceof Element)) return
 
-  return () => root.removeEventListener("load", loaded, true)
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return
+
+    const media = event.target.closest("img, video, audio")
+
+    if (!(media instanceof HTMLImageElement || media instanceof HTMLMediaElement) || fallbackControls.has(media)) return
+
+    const scope = mediaScope(media)
+
+    if (!root.contains(scope) || !pending(scope)) return
+
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    load(media, scope)
+  }
+
+  const restoreMedia = (media: RemoteMediaElement) => {
+    media.removeAttribute("aria-hidden")
+    media.removeAttribute("tabindex")
+
+    if (media instanceof HTMLImageElement) media.tabIndex = 0
+  }
+
+  const removeButton = (media: RemoteMediaElement, button: HTMLButtonElement) => {
+    fallbackControls.delete(media)
+    button.onclick = null
+    button.remove()
+  }
+
+  const syncButton = (media: RemoteMediaElement, scope: Element) => {
+    media.tabIndex = -1
+    media.setAttribute("aria-hidden", "true")
+
+    const existing = fallbackControls.get(media)
+    const button = existing ?? document.createElement("button")
+
+    if (!existing) {
+      button.type = "button"
+      button.className = "markdown-remote-media-load"
+      button.textContent = loadLabel
+      fallbackControls.set(media, button)
+
+      button.onclick = (event) => {
+        const current = mediaScope(media)
+
+        if (!root.contains(current) || !pending(current)) return
+
+        event.stopPropagation()
+        restoreMedia(media)
+
+        if (media instanceof HTMLAudioElement) media.controls = true
+
+        load(media, current)
+
+        if (document.activeElement === button) media.focus({ preventScroll: true })
+
+        removeButton(media, button)
+      }
+    }
+
+    // Keep the button separate from a link around an image and from a picture's source elements.
+    const link = scope.closest("a")
+    const before = link && root.contains(link) ? link : scope
+
+    if (
+      button.parentNode !== before.parentNode ||
+      !(button.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+      before.before(button)
+  }
+
+  root.addEventListener("click", activate, true)
+  root.addEventListener("keydown", activate, true)
+
+  return {
+    update() {
+      // Streaming reconciliation can remove a media node without removing its sibling load button.
+      for (const [media, button] of fallbackControls) {
+        if (root.contains(media) && needsButton(media) && pending(mediaScope(media))) continue
+
+        restoreMedia(media)
+        removeButton(media, button)
+      }
+
+      root.querySelectorAll<RemoteMediaElement>("img, video, audio").forEach((media) => {
+        const scope = mediaScope(media)
+
+        if (!pending(scope)) return
+
+        if (needsButton(media)) {
+          syncButton(media, scope)
+
+          return
+        }
+
+        media.classList.add("markdown-remote-media")
+        media.setAttribute("role", "button")
+        media.tabIndex = 0
+        media.setAttribute("aria-label", loadLabel)
+      })
+    },
+    dispose() {
+      root.removeEventListener("click", activate, true)
+      root.removeEventListener("keydown", activate, true)
+      fallbackControls.forEach((button, media) => removeButton(media, button))
+    },
+  }
 }
 
 // A path becomes a link once `localFileExists` says the file exists. A streaming block skips the check: its last code
@@ -1156,11 +1277,30 @@ export function Markdown(
   let overflowCleanup: (() => void) | undefined
   let linkCleanup: (() => void) | undefined
   let diagramCleanup: (() => void) | undefined
-  let faviconCleanup: (() => void) | undefined
   let sessionLinkCleanup: (() => void) | undefined
   let fragmentLinkCleanup: (() => void) | undefined
+  let remoteMedia: ReturnType<typeof setupRemoteMedia> | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
+  let mediaUpdateQueued = false
+
+  const updateMedia = (container: HTMLDivElement) => {
+    previewImages(container)
+    remoteMedia?.update()
+  }
+
+  const afterMediaReconcile = () => {
+    if (mediaUpdateQueued) return
+
+    // The live renderer's child updates flush after this effect; read the DOM after they commit.
+    mediaUpdateQueued = true
+    queueMicrotask(() => {
+      mediaUpdateQueued = false
+      const container = root()
+
+      if (container && !lifetime.signal.aborted) updateMedia(container)
+    })
+  }
 
   createEffect(() => {
     const container = root()
@@ -1197,6 +1337,7 @@ export function Markdown(
       disposeRenderedMarkdown(container)
       container.innerHTML = ""
       images?.update(container)
+      remoteMedia?.update()
       renderedEvent.pendingChecks = 0
       dispatchPhase(renderedEvent)
 
@@ -1240,6 +1381,7 @@ export function Markdown(
             sessionLinks,
             lifetime.signal,
             markdown?.appLinks,
+            afterMediaReconcile,
             localFileExists,
           )
 
@@ -1269,10 +1411,9 @@ export function Markdown(
     }
 
     images?.update(container)
-    previewImages(container)
-    container.querySelectorAll<HTMLImageElement>("img[data-markdown-favicon]").forEach((image) => {
-      if (image.complete && image.naturalWidth > 0) showFavicon(image)
-    })
+    remoteMedia ??= setupRemoteMedia(container, i18n.t("ui.remoteMedia.load"), i18n.t("ui.imagePreview.alt"))
+
+    if (!mediaUpdateQueued) updateMedia(container)
 
     // A button gets the labels of the run that creates it, so the others only need new ones when the language changes.
     // Relabelling every button on each streamed delta re-rendered each one's tooltip and icon button.
@@ -1306,7 +1447,6 @@ export function Markdown(
 
     if (!fragmentLinkCleanup) fragmentLinkCleanup = setupFragmentLinks(container)
 
-    if (!faviconCleanup) faviconCleanup = setupExternalLinkFavicons(container)
     container.toggleAttribute("data-local-links", !!markdown?.openLocalFile)
     // Cold timelines already wait for Markdown readiness before measuring and revealing their content. Include
     // path classification so the first visible frame uses the final blue-link styling and padding.
@@ -1330,7 +1470,7 @@ export function Markdown(
 
     if (fragmentLinkCleanup) fragmentLinkCleanup()
 
-    if (faviconCleanup) faviconCleanup()
+    remoteMedia?.dispose()
     const container = root()
 
     if (container) disposeRenderedMarkdown(container)
@@ -1412,6 +1552,7 @@ function updateBlock(
   sessionLinks: ((id: string) => string | undefined) | undefined,
   signal: AbortSignal,
   appLinks: boolean | undefined,
+  afterMediaReconcile: () => void,
   localFileExists?: MarkdownLocalFileExists,
 ) {
   const current = container.children[index]
@@ -1457,11 +1598,14 @@ function updateBlock(
   wrapTables(source)
 
   if (sessionLinks) markSessionLinks(source, sessionLinks)
-  markExternalLinkFavicons(source)
+  markExternalLinkIcons(source)
 
   if (rendered) {
     rendered.renderer.update(source, block.mode === "live", rendered.raw !== block.raw)
     rendered.raw = block.raw
+
+    if (source.querySelector(inertMediaSelector) || next.querySelector(".markdown-remote-media-load"))
+      afterMediaReconcile()
 
     return pending
   }

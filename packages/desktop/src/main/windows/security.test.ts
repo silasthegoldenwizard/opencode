@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
-import type { BrowserWindow, Session, WebContents } from "electron"
-import { allowRendererPermissions, receivesPluginPort } from "./security"
+import type { BrowserWindow, Session, WebContents, WebRequestFilter } from "electron"
+import { SidecarCredentials } from "../service/sidecar-credentials"
+import { allowRendererPermissions, receivesPluginPort, wireRendererHeaders } from "./security"
 
 type RequestHandler = NonNullable<Parameters<Session["setPermissionRequestHandler"]>[0]>
 
@@ -12,6 +13,10 @@ type Permission = Parameters<RequestHandler>[1]
 type RequestDetails = Parameters<RequestHandler>[3]
 
 type CheckDetails = Parameters<CheckHandler>[3]
+
+type HeaderHandler = NonNullable<Parameters<Session["webRequest"]["onBeforeSendHeaders"]>[1]>
+
+type HeaderDetails = Parameters<HeaderHandler>[0]
 
 const url = "oc://renderer/index.html"
 
@@ -88,6 +93,42 @@ function createWindow(id: number, session: Session) {
   }
 }
 
+function createHeaderSession() {
+  const permissions = createSession()
+  let before: HeaderHandler | undefined
+
+  const webRequest = {
+    onBeforeSendHeaders(_filter: WebRequestFilter, handler: HeaderHandler | null) {
+      before = handler ?? undefined
+    },
+    onHeadersReceived() {},
+  }
+
+  const session = Object.assign(permissions.session, { webRequest })
+  const window = createWindow(1, session)
+
+  allowRendererPermissions(window.win)
+  wireRendererHeaders(window.win)
+
+  return (input: Pick<HeaderDetails, "resourceType"> & Partial<HeaderDetails>) =>
+    new Promise<HeaderDetails["requestHeaders"]>((resolve) => {
+      if (!before) throw new Error("Missing before-send-headers handler")
+
+      // SAFETY: the handler only reads the request properties below and the frame's URL and parent.
+      before(
+        {
+          url: "http://127.0.0.1:4096/session",
+          method: "GET",
+          webContentsId: 1,
+          frame: { parent: null, url },
+          ...input,
+          requestHeaders: { ...input.requestHeaders },
+        } as HeaderDetails,
+        (response) => resolve(response.requestHeaders ?? {}),
+      )
+    })
+}
+
 test("retains permissions across all live windows on a shared session and revokes closed ones", async () => {
   const shared = createSession()
   const first = createWindow(1, shared.session)
@@ -137,4 +178,44 @@ test("hands the plugin port only to the app's own document, never to a page the 
   expect(receivesPluginPort(window("https://renderer.evil.test/oc://renderer/index.html"))).toBe(false)
   expect(receivesPluginPort(window(""))).toBe(false)
   expect(receivesPluginPort(window(url, true))).toBe(false)
+})
+
+test("credentials application API transports without credentialing document media", async () => {
+  SidecarCredentials.set({ url: "http://127.0.0.1:4096", password: "fixture" })
+  const request = createHeaderSession()
+  const expected = `Basic ${Buffer.from("opencode:fixture").toString("base64")}`
+
+  for (const [resourceType, authorization] of [
+    ["xhr", expected],
+    ["webSocket", expected],
+    ["image", undefined],
+    ["media", undefined],
+  ] as const) {
+    const headers = await request({ resourceType })
+    expect(headers.Authorization).toBe(authorization)
+  }
+
+  const image = {
+    resourceType: "image" as const,
+    url: "http://127.0.0.1:4096/api/fs/read/preview.png",
+    requestHeaders: { "Sec-Fetch-Mode": "cors" },
+    initiatorOrigin: origin,
+  }
+
+  for (const [input, authorization] of [
+    [image, expected],
+    [{ ...image, resourceType: "media", url: "http://127.0.0.1:4096/api/fs/read/clip.webm" }, expected],
+    [{ ...image, resourceType: "media", url: "http://127.0.0.1:4096/api/fs/read/clip.wav" }, expected],
+    [{ ...image, requestHeaders: { "Sec-Fetch-Mode": "no-cors" } }, undefined],
+    [{ ...image, initiatorOrigin: "null" }, undefined],
+    [{ ...image, url: "http://127.0.0.1:4096/api/info" }, undefined],
+    [{ ...image, method: "POST" }, undefined],
+    [{ ...image, url: "http://127.0.0.1:4097/api/fs/read/preview.png" }, undefined],
+    [{ ...image, webContentsId: 2 }, undefined],
+    [{ ...image, frame: undefined }, undefined],
+  ] satisfies [Parameters<typeof request>[0], string | undefined][]) {
+    expect((await request(input)).Authorization).toBe(authorization)
+  }
+
+  SidecarCredentials.set({ url: "http://127.0.0.1:4096", password: null })
 })

@@ -68,6 +68,7 @@ import {
 type MediaProps = {
   path: string
   content: FileContent
+  sidecar: boolean
   onInfo: (content: FileContent, info: ArtifactInfo) => void
   /** The browser could not decode the bytes; the host falls back to the binary placeholder. */
   onError: (content: FileContent) => void
@@ -127,6 +128,9 @@ export default function ArtifactView(props: {
   })
 
   const media = {
+    get sidecar() {
+      return props.session.server.builtin
+    },
     onInfo: (content: FileContent, info: ArtifactInfo) => dispatchViewer({ type: "info.reported", content, info }),
     onError: (content: FileContent) =>
       dispatchViewer({ type: "decode.failed", content, reason: ctx.t("view.loadFailed") }),
@@ -417,6 +421,7 @@ function ImageStage(props: MediaProps & { src: string }) {
           paint()
         }}
         data-slot="artifact-media"
+        crossorigin={props.sidecar && props.content.url ? "anonymous" : undefined}
         src={props.src}
         alt={getFilename(props.path)}
         draggable={false}
@@ -640,6 +645,7 @@ function VideoStage(props: MediaProps & { src: string }) {
           preload="metadata"
           playsinline
           onError={() => props.onError(props.content)}
+          crossorigin={props.sidecar && props.content.url ? "anonymous" : undefined}
           src={props.src}
           onClick={(event) => {
             // Chromium's controls answer the second click of a double click with a native fullscreen request, which
@@ -712,6 +718,7 @@ function ArtifactAudio(props: MediaProps) {
             onError={() => props.onError(source().content)}
             controls
             preload="metadata"
+            crossorigin={props.sidecar && source().content.url ? "anonymous" : undefined}
             src={source().src}
             onLoadedMetadata={(event) => props.onInfo(source().content, { duration: event.currentTarget.duration })}
           />
