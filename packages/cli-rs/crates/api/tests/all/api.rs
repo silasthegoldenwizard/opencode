@@ -208,10 +208,7 @@ async fn authentication_keeps_the_token_out_of_the_url() {
     client.session_remove(&input).await.unwrap();
     let request = script.requests.lock().unwrap().pop().unwrap();
     assert_eq!(request.url.query(), None);
-    assert!(request
-        .headers
-        .iter()
-        .any(|(key, value)| key == "authorization" && value == "Basic b3BlbmNvZGU6c2VjcmV0"));
+    assert!(request.headers.iter().any(|(key, value)| key == "authorization" && value == "Basic b3BlbmNvZGU6c2VjcmV0"));
 }
 
 #[tokio::test]

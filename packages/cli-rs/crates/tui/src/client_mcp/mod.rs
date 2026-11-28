@@ -115,10 +115,7 @@ pub fn sync(tui: &Tui) {
 /// The server URL and handshake headers, with credentials in `authorization`.
 fn endpoint(base: &url::Url, auth: Option<&Auth>) -> (url::Url, Vec<(String, String)>) {
     match auth {
-        Some(auth) => (
-            base.clone(),
-            vec![("authorization".to_owned(), format!("Basic {}", auth.token()))],
-        ),
+        Some(auth) => (base.clone(), vec![("authorization".to_owned(), format!("Basic {}", auth.token()))]),
         None => (base.clone(), Vec::new()),
     }
 }

@@ -401,10 +401,9 @@ mod tests {
     // server, its prefix kept, still prepares.
     #[test]
     fn a_request_stays_on_the_configured_origin() {
-        let client = Client::new("https://server.invalid:4096/base").unwrap().auth(Auth::Basic {
-            username: "opencode".into(),
-            password: "secret".into(),
-        });
+        let client = Client::new("https://server.invalid:4096/base")
+            .unwrap()
+            .auth(Auth::Basic { username: "opencode".into(), password: "secret".into() });
         for path in [
             "/https://outside.invalid/x",
             "/http://server.invalid:4096/x",
