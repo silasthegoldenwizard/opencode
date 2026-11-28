@@ -1478,6 +1478,76 @@ story("offers visible keyboard load controls for an unsized image and an audio e
   await expect(audio).toBeFocused()
 })
 
+story("requires a new load action when streamed Markdown replaces the URL on a reused image", async ({ page }) => {
+  const first = "https://images.example/first.png"
+  const replacement = "https://images.example/replacement.png"
+  const requests: string[] = []
+  await page.route("https://images.example/**", (route) => {
+    requests.push(route.request().url())
+
+    return route.fulfill({ contentType: "image/png", body: png })
+  })
+  await page.evaluate(
+    async ({ fixture, first }) => {
+      const { mountMarkdown } = await import(fixture)
+      await mountMarkdown({ text: `Media: ![](${first})`, streaming: true })
+    },
+    { fixture, first },
+  )
+
+  const harness = page.getByTestId("markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  const load = markdown.getByRole("button", { name: "Load remote media" })
+  const image = markdown.locator("img")
+  const original = await image.elementHandle()
+  const firstRequested = page.waitForRequest(first)
+  await load.click()
+  await firstRequested
+  await expect(image).toHaveAttribute("src", first)
+
+  await harness.getByLabel("Markdown text").fill(`Media: ![](${replacement})`)
+  await expect(image).toHaveAttribute("data-markdown-media-src", replacement)
+  await expect(image).not.toHaveAttribute("src", replacement)
+  expect(await image.evaluate((node, previous) => node === previous, original)).toBe(true)
+  await expect(load).toBeVisible()
+  expect(requests).toEqual([first])
+
+  const replacementRequested = page.waitForRequest(replacement)
+  await load.press("Enter")
+  await replacementRequested
+  await expect(image).toHaveAttribute("src", replacement)
+  await expect(load).toHaveCount(0)
+})
+
+story("removes the load control and tab stop when streamed Markdown removes a pending image", async ({ page }) => {
+  const requests: string[] = []
+  await page.route("https://images.example/**", (route) => {
+    requests.push(route.request().url())
+
+    return route.abort()
+  })
+  await page.evaluate(async (fixture) => {
+    const { mountMarkdown } = await import(fixture)
+    await mountMarkdown({
+      text: "Media: ![](https://images.example/pending.png) [Continue](#after)",
+      streaming: true,
+    })
+  }, fixture)
+
+  const harness = page.getByTestId("markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  const load = markdown.getByRole("button", { name: "Load remote media" })
+  await expect(load).toBeVisible()
+
+  await harness.getByLabel("Markdown text").fill("Media removed. [Continue](#after)")
+  await expect(markdown.locator("img")).toHaveCount(0)
+  await expect(load).toHaveCount(0)
+  await harness.getByRole("button", { name: "Toggle Markdown" }).focus()
+  await page.keyboard.press("Tab")
+  await expect(markdown.getByRole("link", { name: "Continue" })).toBeFocused()
+  expect(requests).toEqual([])
+})
+
 story("keeps scripts and external resources inactive inside local SVG images", async ({ page }) => {
   const external: string[] = []
   await page.context().route("https://images.example/**", async (route) => {

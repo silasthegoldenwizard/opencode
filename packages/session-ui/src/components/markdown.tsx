@@ -650,17 +650,25 @@ function markExternalLinkIcons(root: HTMLDivElement) {
 
 const inertMediaSelector = "[data-markdown-media-src], [data-markdown-media-srcset], [data-markdown-media-poster]"
 
-function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel: string) {
-  const fallbackControls = new WeakSet<HTMLImageElement | HTMLMediaElement>()
+type RemoteMediaElement = HTMLImageElement | HTMLMediaElement
 
-  const mediaScope = (media: HTMLImageElement | HTMLMediaElement) =>
+function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel: string) {
+  const fallbackControls = new Map<RemoteMediaElement, HTMLButtonElement>()
+
+  const mediaScope = (media: RemoteMediaElement) =>
     media instanceof HTMLImageElement && media.parentElement instanceof HTMLPictureElement
       ? media.parentElement
       : media
 
   const pending = (scope: Element) => scope.matches(inertMediaSelector) || !!scope.querySelector(inertMediaSelector)
 
-  const load = (media: HTMLImageElement | HTMLMediaElement, scope: Element) => {
+  // An image with no visible fallback or audio without controls has no reliable hit area while unloaded.
+  const needsButton = (media: RemoteMediaElement) =>
+    (media instanceof HTMLImageElement &&
+      (!media.alt.trim() || media.getAttribute("width") === "0" || media.getAttribute("height") === "0")) ||
+    (media instanceof HTMLAudioElement && !media.controls)
+
+  const load = (media: RemoteMediaElement, scope: Element) => {
     const elements = [
       ...scope.querySelectorAll<HTMLElement>(inertMediaSelector),
       ...(scope.matches(inertMediaSelector) ? [scope] : []),
@@ -709,37 +717,59 @@ function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel:
     load(media, scope)
   }
 
-  const addButton = (media: HTMLImageElement | HTMLMediaElement, scope: Element) => {
+  const restoreMedia = (media: RemoteMediaElement) => {
+    media.removeAttribute("aria-hidden")
+    media.removeAttribute("tabindex")
+
+    if (media instanceof HTMLImageElement) media.tabIndex = 0
+  }
+
+  const removeButton = (media: RemoteMediaElement, button: HTMLButtonElement) => {
+    fallbackControls.delete(media)
+    button.onclick = null
+    button.remove()
+  }
+
+  const syncButton = (media: RemoteMediaElement, scope: Element) => {
     media.tabIndex = -1
     media.setAttribute("aria-hidden", "true")
 
-    if (fallbackControls.has(media)) return
+    const existing = fallbackControls.get(media)
+    const button = existing ?? document.createElement("button")
 
-    const button = document.createElement("button")
-    button.type = "button"
-    button.className = "markdown-remote-media-load"
-    button.textContent = loadLabel
-    fallbackControls.add(media)
+    if (!existing) {
+      button.type = "button"
+      button.className = "markdown-remote-media-load"
+      button.textContent = loadLabel
+      fallbackControls.set(media, button)
+
+      button.onclick = (event) => {
+        const current = mediaScope(media)
+
+        if (!root.contains(current) || !pending(current)) return
+
+        event.stopPropagation()
+        restoreMedia(media)
+
+        if (media instanceof HTMLAudioElement) media.controls = true
+
+        load(media, current)
+
+        if (document.activeElement === button) media.focus({ preventScroll: true })
+
+        removeButton(media, button)
+      }
+    }
 
     // Keep the button separate from a link around an image and from a picture's source elements.
     const link = scope.closest("a")
     const before = link && root.contains(link) ? link : scope
-    before.before(button)
 
-    button.onclick = (event) => {
-      event.stopPropagation()
-      media.removeAttribute("aria-hidden")
-
-      if (media instanceof HTMLImageElement) media.tabIndex = 0
-
-      if (media instanceof HTMLAudioElement) media.controls = true
-
-      load(media, scope)
-
-      if (document.activeElement === button) media.focus({ preventScroll: true })
-
-      button.remove()
-    }
+    if (
+      button.parentNode !== before.parentNode ||
+      !(button.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+      before.before(button)
   }
 
   root.addEventListener("click", activate, true)
@@ -747,18 +777,21 @@ function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel:
 
   return {
     update() {
-      root.querySelectorAll<HTMLImageElement | HTMLMediaElement>("img, video, audio").forEach((media) => {
+      // Streaming reconciliation can remove a media node without removing its sibling load button.
+      for (const [media, button] of fallbackControls) {
+        if (root.contains(media) && needsButton(media) && pending(mediaScope(media))) continue
+
+        restoreMedia(media)
+        removeButton(media, button)
+      }
+
+      root.querySelectorAll<RemoteMediaElement>("img, video, audio").forEach((media) => {
         const scope = mediaScope(media)
 
         if (!pending(scope)) return
 
-        // An image with no visible fallback or audio without controls has no reliable hit area while unloaded.
-        if (
-          (media instanceof HTMLImageElement &&
-            (!media.alt.trim() || media.getAttribute("width") === "0" || media.getAttribute("height") === "0")) ||
-          (media instanceof HTMLAudioElement && !media.controls)
-        ) {
-          addButton(media, scope)
+        if (needsButton(media)) {
+          syncButton(media, scope)
 
           return
         }
@@ -772,6 +805,7 @@ function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel:
     dispose() {
       root.removeEventListener("click", activate, true)
       root.removeEventListener("keydown", activate, true)
+      fallbackControls.forEach((button, media) => removeButton(media, button))
     },
   }
 }
@@ -1248,6 +1282,25 @@ export function Markdown(
   let remoteMedia: ReturnType<typeof setupRemoteMedia> | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
+  let mediaUpdateQueued = false
+
+  const updateMedia = (container: HTMLDivElement) => {
+    previewImages(container)
+    remoteMedia?.update()
+  }
+
+  const afterMediaReconcile = () => {
+    if (mediaUpdateQueued) return
+
+    // The live renderer's child updates flush after this effect; read the DOM after they commit.
+    mediaUpdateQueued = true
+    queueMicrotask(() => {
+      mediaUpdateQueued = false
+      const container = root()
+
+      if (container && !lifetime.signal.aborted) updateMedia(container)
+    })
+  }
 
   createEffect(() => {
     const container = root()
@@ -1284,6 +1337,7 @@ export function Markdown(
       disposeRenderedMarkdown(container)
       container.innerHTML = ""
       images?.update(container)
+      remoteMedia?.update()
       renderedEvent.pendingChecks = 0
       dispatchPhase(renderedEvent)
 
@@ -1327,6 +1381,7 @@ export function Markdown(
             sessionLinks,
             lifetime.signal,
             markdown?.appLinks,
+            afterMediaReconcile,
             localFileExists,
           )
 
@@ -1356,9 +1411,9 @@ export function Markdown(
     }
 
     images?.update(container)
-    previewImages(container)
     remoteMedia ??= setupRemoteMedia(container, i18n.t("ui.remoteMedia.load"), i18n.t("ui.imagePreview.alt"))
-    remoteMedia.update()
+
+    if (!mediaUpdateQueued) updateMedia(container)
 
     // A button gets the labels of the run that creates it, so the others only need new ones when the language changes.
     // Relabelling every button on each streamed delta re-rendered each one's tooltip and icon button.
@@ -1497,6 +1552,7 @@ function updateBlock(
   sessionLinks: ((id: string) => string | undefined) | undefined,
   signal: AbortSignal,
   appLinks: boolean | undefined,
+  afterMediaReconcile: () => void,
   localFileExists?: MarkdownLocalFileExists,
 ) {
   const current = container.children[index]
@@ -1547,6 +1603,9 @@ function updateBlock(
   if (rendered) {
     rendered.renderer.update(source, block.mode === "live", rendered.raw !== block.raw)
     rendered.raw = block.raw
+
+    if (source.querySelector(inertMediaSelector) || next.querySelector(".markdown-remote-media-load"))
+      afterMediaReconcile()
 
     return pending
   }
