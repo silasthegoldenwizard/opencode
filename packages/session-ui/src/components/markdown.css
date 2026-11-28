@@ -603,6 +603,18 @@
     cursor: pointer;
   }
 
+  .markdown-remote-media-load {
+    padding: 4px 8px;
+    max-inline-size: 100%;
+    border: 1px solid var(--v2-border-border-muted);
+    border-radius: 4px;
+    background: var(--v2-background-bg-layer-02);
+    color: var(--v2-text-text-base);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
   /* Media keeps inside its message, whatever size the author gave it. */
   video,
   audio {

@@ -651,42 +651,16 @@ function markExternalLinkIcons(root: HTMLDivElement) {
 const inertMediaSelector = "[data-markdown-media-src], [data-markdown-media-srcset], [data-markdown-media-poster]"
 
 function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel: string) {
-  const pending = (media: HTMLImageElement | HTMLMediaElement) => {
-    const scope =
-      media instanceof HTMLImageElement && media.parentElement instanceof HTMLPictureElement
-        ? media.parentElement
-        : media
+  const fallbackControls = new WeakSet<HTMLImageElement | HTMLMediaElement>()
 
-    return scope.matches(inertMediaSelector) || !!scope.querySelector(inertMediaSelector)
-  }
+  const mediaScope = (media: HTMLImageElement | HTMLMediaElement) =>
+    media instanceof HTMLImageElement && media.parentElement instanceof HTMLPictureElement
+      ? media.parentElement
+      : media
 
-  const control = (target: EventTarget | null) => {
-    if (!(target instanceof Element)) return
+  const pending = (scope: Element) => scope.matches(inertMediaSelector) || !!scope.querySelector(inertMediaSelector)
 
-    const media = target.closest("img, video, audio")
-
-    if (!(media instanceof HTMLImageElement || media instanceof HTMLMediaElement)) return
-
-    if (!root.contains(media) || !pending(media)) return
-
-    return media
-  }
-
-  const activate = (event: MouseEvent | KeyboardEvent) => {
-    const media = control(event.target)
-
-    if (!media) return
-
-    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return
-
-    event.preventDefault()
-    event.stopImmediatePropagation()
-
-    const scope =
-      media instanceof HTMLImageElement && media.parentElement instanceof HTMLPictureElement
-        ? media.parentElement
-        : media
-
+  const load = (media: HTMLImageElement | HTMLMediaElement, scope: Element) => {
     const elements = [
       ...scope.querySelectorAll<HTMLElement>(inertMediaSelector),
       ...(scope.matches(inertMediaSelector) ? [scope] : []),
@@ -717,13 +691,77 @@ function setupRemoteMedia(root: HTMLDivElement, loadLabel: string, previewLabel:
     media.load()
   }
 
+  const activate = (event: MouseEvent | KeyboardEvent) => {
+    if (!(event.target instanceof Element)) return
+
+    if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " ") return
+
+    const media = event.target.closest("img, video, audio")
+
+    if (!(media instanceof HTMLImageElement || media instanceof HTMLMediaElement) || fallbackControls.has(media)) return
+
+    const scope = mediaScope(media)
+
+    if (!root.contains(scope) || !pending(scope)) return
+
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    load(media, scope)
+  }
+
+  const addButton = (media: HTMLImageElement | HTMLMediaElement, scope: Element) => {
+    media.tabIndex = -1
+    media.setAttribute("aria-hidden", "true")
+
+    if (fallbackControls.has(media)) return
+
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "markdown-remote-media-load"
+    button.textContent = loadLabel
+    fallbackControls.add(media)
+
+    // Keep the button separate from a link around an image and from a picture's source elements.
+    const link = scope.closest("a")
+    const before = link && root.contains(link) ? link : scope
+    before.before(button)
+
+    button.onclick = (event) => {
+      event.stopPropagation()
+      media.removeAttribute("aria-hidden")
+
+      if (media instanceof HTMLImageElement) media.tabIndex = 0
+
+      if (media instanceof HTMLAudioElement) media.controls = true
+
+      load(media, scope)
+
+      if (document.activeElement === button) media.focus({ preventScroll: true })
+
+      button.remove()
+    }
+  }
+
   root.addEventListener("click", activate, true)
   root.addEventListener("keydown", activate, true)
 
   return {
     update() {
       root.querySelectorAll<HTMLImageElement | HTMLMediaElement>("img, video, audio").forEach((media) => {
-        if (!pending(media)) return
+        const scope = mediaScope(media)
+
+        if (!pending(scope)) return
+
+        // An image with no visible fallback or audio without controls has no reliable hit area while unloaded.
+        if (
+          (media instanceof HTMLImageElement &&
+            (!media.alt.trim() || media.getAttribute("width") === "0" || media.getAttribute("height") === "0")) ||
+          (media instanceof HTMLAudioElement && !media.controls)
+        ) {
+          addButton(media, scope)
+
+          return
+        }
 
         media.classList.add("markdown-remote-media")
         media.setAttribute("role", "button")

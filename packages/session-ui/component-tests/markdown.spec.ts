@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test"
+import type { Page } from "@playwright/test"
 import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 const png = Buffer.from(
@@ -1422,6 +1422,60 @@ story("loads Markdown media only through pointer or keyboard activation", async 
     "https://images.example/chart.png",
   )
   await expect(harness.locator("[crossorigin]")).toHaveCount(0)
+})
+
+story("offers visible keyboard load controls for an unsized image and an audio element without controls", async ({
+  page,
+}) => {
+  const imageURL = "https://images.example/unsized.png"
+  const audioURL = "https://images.example/no-controls.mp3"
+  const requests: string[] = []
+  await page.route("https://images.example/**", (route) => {
+    const url = route.request().url()
+    requests.push(url)
+
+    return url === imageURL ? route.fulfill({ contentType: "image/png", body: png }) : route.abort()
+  })
+  await page.evaluate(
+    async ({ fixture, imageURL, audioURL }) => {
+      const { mountMarkdown } = await import(fixture)
+      await mountMarkdown({
+        text: `<p>Image fixture: <img alt="" src="${imageURL}"></p>\n\n<p>Audio fixture: <audio src="${audioURL}"></audio></p>`,
+      })
+    },
+    { fixture, imageURL, audioURL },
+  )
+
+  const harness = page.getByTestId("markdown-fixture")
+  const imageRow = harness.locator("p").filter({ hasText: "Image fixture:" })
+  const audioRow = harness.locator("p").filter({ hasText: "Audio fixture:" })
+  const imageLoad = imageRow.getByRole("button", { name: "Load remote media" })
+  const audioLoad = audioRow.getByRole("button", { name: "Load remote media" })
+  await expect(imageLoad).toBeVisible()
+  await expect(audioLoad).toBeVisible()
+  await expect(harness.locator("img[src], audio[src]")).toHaveCount(0)
+  expect(requests).toEqual([])
+
+  await harness.getByRole("button", { name: "Toggle Markdown" }).focus()
+  await page.keyboard.press("Tab")
+  await expect(imageLoad).toBeFocused()
+  const imageRequested = page.waitForRequest(imageURL)
+  await page.keyboard.press("Space")
+  await imageRequested
+  await expect(imageLoad).toHaveCount(0)
+  await expect(imageRow.getByRole("button", { name: "Image preview" })).toBeFocused()
+  await expect(audioRow.locator("audio")).not.toHaveAttribute("src")
+  expect(requests).toEqual([imageURL])
+
+  await page.keyboard.press("Tab")
+  await expect(audioLoad).toBeFocused()
+  const audioRequested = page.waitForRequest(audioURL)
+  await page.keyboard.press("Enter")
+  await audioRequested
+  await expect(audioLoad).toHaveCount(0)
+  const audio = audioRow.locator("audio[controls]")
+  await expect(audio).toBeVisible()
+  await expect(audio).toBeFocused()
 })
 
 story("keeps scripts and external resources inactive inside local SVG images", async ({ page }) => {
