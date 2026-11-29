@@ -6,6 +6,9 @@ export const rendererProtocol = "oc"
 export const rendererHost = "renderer"
 
 export function loadWindow(win: BrowserWindow, html: string) {
+  // Keep the native window caption fixed when the session route updates the document title.
+  win.on("page-title-updated", (event) => event.preventDefault())
+
   const devUrl = process.env.ELECTRON_RENDERER_URL
 
   if (devUrl) {

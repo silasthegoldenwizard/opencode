@@ -1,1 +1,1 @@
-export const desktopWindowTitle = "OpenHades"
+export const desktopWindowTitle = "OpenHades 0.1.0"
