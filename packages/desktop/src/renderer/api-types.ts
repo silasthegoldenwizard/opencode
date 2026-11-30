@@ -77,6 +77,7 @@ export type ElectronAPI = {
   setZoomLevel(level: DesktopZoomLevel): Promise<void>
   onZoomChanged(cb: (zoom: { factor: number; level: DesktopZoomLevel }) => void): () => void
   setTitlebar(theme: TitlebarTheme): Promise<void>
+  setWindowBackendVersion(version?: string): Promise<void>
   setTrafficLightsPosition(position: { x: number; y: number }): Promise<void>
   setTaskbarBadge(count: number, description: string): Promise<void>
   setTaskbarProgress(mode: TaskbarProgressMode): Promise<void>
