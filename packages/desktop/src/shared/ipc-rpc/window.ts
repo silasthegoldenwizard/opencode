@@ -45,6 +45,10 @@ export const WindowSetTitlebar = Rpc.make("WindowSetTitlebar", {
   },
 })
 
+export const WindowSetBackendVersion = Rpc.make("WindowSetBackendVersion", {
+  payload: { version: Schema.optional(Schema.String) },
+})
+
 export const WindowSetTrafficLightsPosition = Rpc.make("WindowSetTrafficLightsPosition", {
   payload: { x: Schema.Number, y: Schema.Number },
 })
@@ -81,6 +85,7 @@ export const WindowRpcs = RpcGroup.make(
   WindowGetPinchZoomEnabled,
   WindowSetPinchZoomEnabled,
   WindowSetTitlebar,
+  WindowSetBackendVersion,
   WindowSetTrafficLightsPosition,
   WindowSetTaskbarBadge,
   WindowSetTaskbarProgress,

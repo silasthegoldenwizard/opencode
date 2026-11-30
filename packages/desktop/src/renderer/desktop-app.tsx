@@ -10,6 +10,7 @@ import {
   ServerConnection,
   useCommand,
   useCurrentRoute,
+  useGlobal,
   useLanguage,
   usePluginServers,
   useTabs,
@@ -25,6 +26,7 @@ import { DesktopFirstLaunchOnboarding } from "./onboarding"
 import { createDesktopPlatform } from "./platform"
 import { bindDesktopMenu } from "./platform/menu"
 import { selectTaskbarProgressMode } from "../shared/ipc-contract"
+import { formatDesktopWindowTitle } from "../shared/window-title"
 import { createSidecarResolver, localServerStartupError, sidecarHttp } from "./startup/initialization"
 import { preloadStoredLocale } from "./startup/locale"
 import {
@@ -58,6 +60,11 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
   const initialUrl = getLastActiveUrl(windowState.id)
   const url = new URL(initialUrl, "http://localhost")
   const platform = createDesktopPlatform(props.api, windowState)
+  const [backendVersion, setBackendVersion] = createSignal<string>()
+
+  createEffect(() => {
+    void props.api.setWindowBackendVersion(backendVersion()).catch(() => undefined)
+  })
 
   const startup = createStartupDriver({
     api: props.api,
@@ -127,7 +134,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
               revealed={selectStartupRevealed(startup.state())}
               dispatch={startup.dispatch}
             />
-            <DesktopEffects api={props.api} os={platform.os} />
+            <DesktopEffects api={props.api} os={platform.os} onBackendVersion={setBackendVersion} />
             <Suspense fallback={null}>
               <Show when={activeSidecar()} keyed>
                 {(server) => <MigrationStatus server={server} />}
@@ -142,7 +149,7 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
   return (
     <PlatformProvider value={platform}>
       <Show when={platform.os === "linux" && !platform.windowFullscreen?.()}>
-        <LinuxTitlebar zoom={platform.webviewZoom?.() ?? 1} />
+        <LinuxTitlebar title={formatDesktopWindowTitle(backendVersion())} zoom={platform.webviewZoom?.() ?? 1} />
       </Show>
       <AppBaseProviders
         locale={selectStartupLocale(startup.state())}
@@ -278,12 +285,36 @@ function DesktopStartupReady(props: { dispatch: (event: StartupEvent) => void })
   return null
 }
 
-function DesktopEffects(props: { api: ElectronAPI; os: "macos" | "windows" | "linux" | undefined }) {
+function DesktopEffects(props: {
+  api: ElectronAPI
+  os: "macos" | "windows" | "linux" | undefined
+  onBackendVersion: (version: string | undefined) => void
+}) {
   const command = useCommand()
   onCleanup(bindDesktopMenu((id) => command.trigger(id)))
   const theme = useTheme()
   const language = useLanguage()
   const activity = useWindowTabActivity()
+  const route = useCurrentRoute()
+  const tabs = useTabs()
+  const servers = useGlobal().servers
+
+  const backendKey = createMemo(() => {
+    const current = route()
+    if (current.type === "session") return current.server
+    if (current.type === "draft")
+      return tabs.store.find((tab) => tab.type === "draft" && tab.draftID === current.draftID)?.server
+
+    const backend = servers.list().find(ServerConnection.builtin)
+    return backend && ServerConnection.key(backend)
+  })
+
+  createEffect(() => {
+    const key = backendKey()
+    const health = key && servers.health[key]
+    props.onBackendVersion(health?.type === "healthy" ? health.version : undefined)
+  })
+  onCleanup(() => props.onBackendVersion(undefined))
 
   createEffect(() => {
     theme.themeId()

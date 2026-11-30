@@ -84,6 +84,7 @@ export const api: ElectronAPI = {
   setZoomLevel: (level) => invoke("WindowSetZoomLevel", { level }),
   onZoomChanged: (cb) => listen("WindowZoomChanged", (event) => cb({ factor: event.factor, level: event.level })),
   setTitlebar: (theme) => invoke("WindowSetTitlebar", { theme }),
+  setWindowBackendVersion: (version) => invoke("WindowSetBackendVersion", { version }),
   setTrafficLightsPosition: (position) => invoke("WindowSetTrafficLightsPosition", position),
   setTaskbarBadge: (count, description) => invoke("WindowSetTaskbarBadge", { count, description }),
   setTaskbarProgress: (mode) => invoke("WindowSetTaskbarProgress", { mode }),

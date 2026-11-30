@@ -1,6 +1,7 @@
 import { app, BrowserWindow, systemPreferences } from "electron"
 import { Effect } from "effect"
 import { WindowRpcs } from "../../shared/ipc-rpc"
+import { formatDesktopWindowTitle } from "../../shared/window-title"
 import { IpcPortHandoff } from "../ipc-transport"
 import { Toasts } from "../notifications"
 import {
@@ -67,6 +68,10 @@ export const windowHandlers = WindowRpcs.toLayer(
           const win = BrowserWindow.fromWebContents(sender(handoff, context))
 
           if (win) setTitlebar(win, theme)
+        }),
+      WindowSetBackendVersion: ({ version }, context) =>
+        Effect.sync(() => {
+          BrowserWindow.fromWebContents(sender(handoff, context))?.setTitle(formatDesktopWindowTitle(version))
         }),
       WindowSetTrafficLightsPosition: (position, context) =>
         Effect.sync(() => {
